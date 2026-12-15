@@ -32,19 +32,32 @@ class Utils:
     @staticmethod
     def extract_s3_info(object_url: str) -> [str, str]:
         """ 
-            Extracts Bucket and the object key from the S3 url resource
+            Extracts Bucket and the object key from the S3 url resource, on the global
+            endpoint or a regional one (s3.us-gov-west-1.amazonaws.com)
         """
-        regex = "https://s3\.amazonaws\.com/(.*?)/(.*)"
+        regex = r"https://s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com/(.*?)/(.*)"
         match = re.match(regex, object_url)
+        if not match:
+            raise ValueError(f"Not an S3 object URL: {object_url}")
         bucket, object_key = match.group(1), unquote(match.group(2))
         return [bucket, object_key]
+
+    @staticmethod
+    def get_s3_base_url() -> str:
+        """
+            GovCloud buckets are only reachable on their regional endpoint
+        """
+        region = os.environ.get("AWS_BUCKET_REGION", "")
+        if region and region != "us-east-1":
+            return f"https://s3.{region}.amazonaws.com"
+        return "https://s3.amazonaws.com"
 
     @staticmethod
     def get_object_url(bucket: str, object_key: str) -> str:
         """
             Returns a valid S3 Object URL
         """
-        return f'https://s3.amazonaws.com/{bucket}/{object_key}'
+        return f'{Utils.get_s3_base_url()}/{bucket}/{object_key}'
 
     @staticmethod
     def extract_parent_key(object_key: str) -> str:

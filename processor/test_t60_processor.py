@@ -88,6 +88,24 @@ class OutputFolderTest(unittest.TestCase):
                 t60_processor.Utils.get_output_folder('2026-10-29', version_id)
 
 
+class S3UrlTest(unittest.TestCase):
+
+    def test_urls_round_trip_on_the_bucket_region_endpoint(self):
+        for region, base in (('', 'https://s3.amazonaws.com'),
+                             ('us-east-1', 'https://s3.amazonaws.com'),
+                             ('us-gov-west-1', 'https://s3.us-gov-west-1.amazonaws.com')):
+            with self.subTest(region=region), \
+                    mock.patch.dict(os.environ, {'AWS_BUCKET_REGION': region}):
+                url = t60_processor.Utils.get_object_url('bucket', 'project/a b.mp4')
+                self.assertEqual(url, f'{base}/bucket/project/a b.mp4')
+                self.assertEqual(t60_processor.Utils.extract_s3_info(url),
+                                 ['bucket', 'project/a b.mp4'])
+
+    def test_a_non_s3_url_is_rejected(self):
+        with self.assertRaises(ValueError):
+            t60_processor.Utils.extract_s3_info('https://cdn.powern.ai/bucket/a.mp4')
+
+
 class UploadPathsTest(unittest.TestCase):
 
     def setUp(self):
