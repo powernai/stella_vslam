@@ -32,20 +32,20 @@ class Utils:
     @staticmethod
     def extract_s3_info(object_url: str) -> [str, str]:
         """ 
-            Extracts Bucket and the object key from the S3 url resource
+            Extracts Bucket and the object key from the S3 url resource, on the global
+            endpoint or a regional one (s3.us-gov-west-1.amazonaws.com)
         """
-        regex = r"https://s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com/(.*?)/(.*)"
+        regex = r"https://s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com/(.*?)/(.*)"
         match = re.match(regex, object_url)
         if not match:
-            raise ValueError(f"Unable to parse S3 url: {object_url}")
+            raise ValueError(f"Not an S3 object URL: {object_url}")
         bucket, object_key = match.group(1), unquote(match.group(2))
         return [bucket, object_key]
 
     @staticmethod
     def get_s3_base_url() -> str:
         """
-            Returns the S3 endpoint base URL for the configured region.
-            GovCloud and non us-east-1 regions require the regional endpoint.
+            GovCloud buckets are only reachable on their regional endpoint
         """
         region = os.environ.get("AWS_BUCKET_REGION", "")
         if region and region != "us-east-1":
@@ -57,7 +57,7 @@ class Utils:
         """
             Returns a valid S3 Object URL
         """
-        return f"{Utils.get_s3_base_url()}/{bucket}/{object_key}"
+        return f'{Utils.get_s3_base_url()}/{bucket}/{object_key}'
 
     @staticmethod
     def extract_parent_key(object_key: str) -> str:
@@ -65,6 +65,16 @@ class Utils:
         Returns the parent object key
         """
         return '/'.join(object_key.split('/')[:-1])
+
+    @staticmethod
+    def get_output_folder(date: str, video_version_id: str) -> str:
+        """
+            Returns the output folder name, unique per video version so that
+            versions processed on the same date do not overwrite each other
+        """
+        if not video_version_id:
+            raise ValueError("video_version_id is required to build the output folder")
+        return f'{date}_{video_version_id}'
 
 
 class Processor:
@@ -84,6 +94,7 @@ class Processor:
         # getting the environment variables
         self.skip_frame = environ.get('SKIP_FRAME', 3)
         self.date = environ.get('DATE')
+        self.output_folder = Utils.get_output_folder(self.date, self.video_version_id)
         self.EBS_PATH = environ.get('EBS_PATH', None)
         self.batch_size = environ.get('BATCH_SIZE', 10)
         self.num_threads = environ.get('NUM_THREADS', 2)
@@ -168,8 +179,8 @@ class Processor:
         '''
             Uploads the processed data back to the target path
         '''
-        self.folder_path = os.path.join(self.date, '360Images/')
-        self.coordinates_path = os.path.join(self.date, 'coordinates/')
+        self.folder_path = os.path.join(self.output_folder, '360Images/')
+        self.coordinates_path = os.path.join(self.output_folder, 'coordinates/')
         try:
             self._S3_READ_CLIENT.head_object(
                 Bucket=self.bucket, Key=self.parent_key + f"/{self.folder_path}")
