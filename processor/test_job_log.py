@@ -47,6 +47,23 @@ class InputsTests(JobLogTestCase):
 
         self.assertEqual(inputs["file"], "https://b.s3.amazonaws.com/a.las?<signed query removed>")
 
+    def test_more_secret_names_are_left_out_and_hash_key_is_kept(self):
+        inputs = job_log.job_inputs({"apiKey": "x", "accessKeyId": "x", "dbPass": "x", "Authorization": "x",
+                                     "SENTRY_DSN": "x", "hash_key": "abc", "monkeyCount": "2"})
+
+        self.assertEqual(inputs, {"hash_key": "abc", "monkeyCount": "2"})
+
+    def test_links_lose_passwords_and_other_kinds_of_signature(self):
+        inputs = job_log.job_inputs({
+            "A_URL": "https://user:p@ss@host/x", "B_URL": "redis://:pw@host:6379",
+            "c": "https://cdn.example.com/f?Policy=p&Signature=s&Key-Pair-Id=k",
+            "d": "https://b.s3.amazonaws.com/f?x-amz-signature=s"})
+
+        self.assertEqual(inputs, {"A_URL": "https://<credentials removed>@host/x",
+                                  "B_URL": "redis://<credentials removed>@host:6379",
+                                  "c": "https://cdn.example.com/f?<signed query removed>",
+                                  "d": "https://b.s3.amazonaws.com/f?<signed query removed>"})
+
     def test_program_paths_say_whether_the_program_is_there(self):
         paths = job_log.program_paths({"POTREE_BUILD_PATH": "/no/such/PotreeConverter", "PY": sys.executable,
                                        "SH_PATH": "/bin/sh", "OTHER_PATH": "relative/path"})
@@ -105,8 +122,22 @@ class RunJobTests(JobLogTestCase):
         self.assertEqual(code, 1)
         self.assertEqual([(m["type"], m["msg_id"], m["notification_id"], m["project_id"]) for m in sent],
                          [("failed", "42", "n-1", "p-1")])
-        self.assertIn("Inputs don't match", sent[0]["error"])
+        # The API shows this to the user: the exception, not the traceback
+        self.assertEqual(sent[0]["error"], "ValueError: Inputs don't match: 2 videos (ALL_VIDEO_PATH), 1 camera files")
+        self.assertIn("Traceback", events[-1]["error"])
         self.assertEqual(events[0]["msg_id"], "42")
+
+    def test_a_crash_s_error_loses_link_credentials_before_it_is_logged_or_sent(self):
+        publisher, sent = self._publisher()
+
+        def crash():
+            raise ConnectionError("could not connect to amqps://cpms:s3cret@broker:5671/")
+
+        with mock.patch.dict(sys.modules, {"rabbitMq.publisher": publisher}):
+            code, events = self.run_job(crash)
+
+        self.assertNotIn("s3cret", sent[0]["error"])
+        self.assertNotIn("s3cret", events[-1]["error"])
 
     def test_a_crash_after_earlier_videos_passed_is_still_reported(self):
         publisher, sent = self._publisher()
@@ -164,9 +195,20 @@ class RunProgramTests(JobLogTestCase):
                                          name="PotreeConverter")
 
         self.assertIsInstance(error, job_log.ProgramError)
-        self.assertIn("PotreeConverter exited with code 3", str(error))
-        self.assertIn("bad header", str(error))
+        # Sent on to the API, which shows it to the user: the output is only logged
+        self.assertEqual(str(error), "PotreeConverter exited with code 3")
         self.assertEqual(_events(output)[-1]["output_tail"], "reading a.las\nbad header")
+
+    def test_progress_bar_redraws_do_not_push_the_error_out_of_the_tail(self):
+        script = ("import sys\n"
+                  "for i in range(100): sys.stdout.write('\\r[' + '#' * (i % 40) + ']')\n"
+                  "print()\nprint('real error: tracking lost')\nsys.exit(2)")
+        result, output = self.run_program([sys.executable, "-c", script], name="run_video_slam")
+
+        self.assertIsInstance(result, job_log.ProgramError)
+        tail = _events(output)[-1]["output_tail"].splitlines()
+        self.assertEqual(tail[-1], "real error: tracking lost")
+        self.assertLess(len(tail), 4)
 
     def test_a_missing_program_raises_and_names_its_path(self):
         error, output = self.run_program(["/opt/missing/PotreeConverter", "-i", "a.las"])
