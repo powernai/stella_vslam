@@ -17,6 +17,7 @@ import concurrent.futures
 import urllib
 import ast
 from constants import PROCESSING_TYPE
+from job_log import run_job, run_program
 import shutil
 
 
@@ -110,11 +111,11 @@ class Processor:
             Run the stella-vslam localizer to extract the map information
             --auto-term end is required to complete process in the background
         '''
-        subprocess.run([
-            './run_video_slam', '-v', './orb_vocab.fbow', '-m', self.video_local_path, '-c', self.camera_local_path, '--frame-skip', str(
-                self.skip_frame), '--no-sleep',
-            '--map-db-out', self.output_path, '--auto-term'
-        ])
+        # Raises when it fails: before, its exit code was ignored and the frames were extracted from a missing map
+        run_program([
+            './run_video_slam', '-v', './orb_vocab.fbow', '-m', self.video_local_path, '-c', self.camera_local_path,
+            '--frame-skip', str(self.skip_frame), '--no-sleep', '--map-db-out', self.output_path, '--auto-term'
+        ], name="run_video_slam")
 
     def extract_frames_and_coordinates(self):
         '''
@@ -293,13 +294,22 @@ class Processor:
         self.cleanup()
 
 
-if __name__ == '__main__':
+def check_inputs(videos, cameras, dates):
+    """Fails the job with a clear message instead of an IndexError partway through"""
+    if not videos:
+        raise ValueError("ALL_VIDEO_PATH is empty: no video to process")
+    if not (len(videos) == len(cameras) == len(dates)):
+        raise ValueError(f"Inputs don't match: {len(videos)} videos (ALL_VIDEO_PATH), {len(cameras)} camera files "
+                         f"(ALL_CAMERA_PATH), {len(dates)} dates (ALL_DATES)")
 
+
+def run():
     all_videos_urls = ast.literal_eval(
         os.environ.get('ALL_VIDEO_PATH', str([])))
     all_camera_urls = ast.literal_eval(
         os.environ.get('ALL_CAMERA_PATH', str([])))
     all_dates = ast.literal_eval(os.environ.get('ALL_DATES', str([])))
+    check_inputs(all_videos_urls, all_camera_urls, all_dates)
     project_id = os.environ.get('PROJECT_ID', '')
     msg_id = os.environ.get('MSG_ID', '')
     notification_id = os.environ.get('NOTIFICATION_ID', '')
@@ -323,6 +333,17 @@ if __name__ == '__main__':
             all_dates[i], "%Y-%m-%dT%H:%M:%S.%fZ").strftime("%Y-%m-%d")
         environ['processing_count'] = str(i+1)
 
-        processor = Processor(video_path, camera_path,
-                              video_version_id, camera_version_id)
-        processor.process()
+        try:
+            processor = Processor(video_path, camera_path,
+                                  video_version_id, camera_version_id)
+            processor.process()
+        except Exception as error:
+            # Earlier videos are already reported "passed": say which one failed
+            raise RuntimeError(f"Video {i+1} of {total_count} ({video_path}) failed after {i} processed: "
+                               f"{error}") from error
+
+
+if __name__ == '__main__':
+    # Logs job_started and job_finished, reports a crash to the API, and exits with code 1 when the job failed.
+    # Before, a crash left the job and its notification "processing".
+    run_job("t60", run)
