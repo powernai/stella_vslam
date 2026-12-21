@@ -4,6 +4,7 @@ import json
 import pika
 import argparse
 from constants import ROUTING_KEY, EXCHANGE
+from job_log import record_result
 import gzip
 
 
@@ -55,4 +56,6 @@ class Publisher(BasicPikaClient):
                 content_encoding='gzip'  # Specify content encoding as gzip
             )
         )
+        # Raised above if it couldn't be sent, which fails the job: run_job then reports it
+        record_result(body, sent=True)
         super().close_channel()

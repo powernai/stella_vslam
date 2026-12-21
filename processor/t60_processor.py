@@ -17,6 +17,7 @@ import concurrent.futures
 import urllib
 import ast
 from constants import PROCESSING_TYPE
+from job_log import run_job, run_program
 import shutil
 
 
@@ -32,19 +33,32 @@ class Utils:
     @staticmethod
     def extract_s3_info(object_url: str) -> [str, str]:
         """ 
-            Extracts Bucket and the object key from the S3 url resource
+            Extracts Bucket and the object key from the S3 url resource, on the global
+            endpoint or a regional one (s3.us-gov-west-1.amazonaws.com)
         """
-        regex = "https://s3\.amazonaws\.com/(.*?)/(.*)"
+        regex = r"https://s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com/(.*?)/(.*)"
         match = re.match(regex, object_url)
+        if not match:
+            raise ValueError(f"Not an S3 object URL: {object_url}")
         bucket, object_key = match.group(1), unquote(match.group(2))
         return [bucket, object_key]
+
+    @staticmethod
+    def get_s3_base_url() -> str:
+        """
+            GovCloud buckets are only reachable on their regional endpoint
+        """
+        region = os.environ.get("AWS_BUCKET_REGION", "")
+        if region and region != "us-east-1":
+            return f"https://s3.{region}.amazonaws.com"
+        return "https://s3.amazonaws.com"
 
     @staticmethod
     def get_object_url(bucket: str, object_key: str) -> str:
         """
             Returns a valid S3 Object URL
         """
-        return f'https://s3.amazonaws.com/{bucket}/{object_key}'
+        return f'{Utils.get_s3_base_url()}/{bucket}/{object_key}'
 
     @staticmethod
     def extract_parent_key(object_key: str) -> str:
@@ -52,6 +66,16 @@ class Utils:
         Returns the parent object key
         """
         return '/'.join(object_key.split('/')[:-1])
+
+    @staticmethod
+    def get_output_folder(date: str, video_version_id: str) -> str:
+        """
+            Returns the output folder name, unique per video version so that
+            versions processed on the same date do not overwrite each other
+        """
+        if not video_version_id:
+            raise ValueError("video_version_id is required to build the output folder")
+        return f'{date}_{video_version_id}'
 
 
 class Processor:
@@ -71,6 +95,7 @@ class Processor:
         # getting the environment variables
         self.skip_frame = environ.get('SKIP_FRAME', 3)
         self.date = environ.get('DATE')
+        self.output_folder = Utils.get_output_folder(self.date, self.video_version_id)
         self.EBS_PATH = environ.get('EBS_PATH', None)
         self.batch_size = environ.get('BATCH_SIZE', 10)
         self.num_threads = environ.get('NUM_THREADS', 2)
@@ -86,11 +111,11 @@ class Processor:
             Run the stella-vslam localizer to extract the map information
             --auto-term end is required to complete process in the background
         '''
-        subprocess.run([
-            './run_video_slam', '-v', './orb_vocab.fbow', '-m', self.video_local_path, '-c', self.camera_local_path, '--frame-skip', str(
-                self.skip_frame), '--no-sleep',
-            '--map-db-out', self.output_path, '--auto-term'
-        ])
+        # Raises when it fails: before, its exit code was ignored and the frames were extracted from a missing map
+        run_program([
+            './run_video_slam', '-v', './orb_vocab.fbow', '-m', self.video_local_path, '-c', self.camera_local_path,
+            '--frame-skip', str(self.skip_frame), '--no-sleep', '--map-db-out', self.output_path, '--auto-term'
+        ], name="run_video_slam")
 
     def extract_frames_and_coordinates(self):
         '''
@@ -155,8 +180,8 @@ class Processor:
         '''
             Uploads the processed data back to the target path
         '''
-        self.folder_path = os.path.join(self.date, '360Images/')
-        self.coordinates_path = os.path.join(self.date, 'coordinates/')
+        self.folder_path = os.path.join(self.output_folder, '360Images/')
+        self.coordinates_path = os.path.join(self.output_folder, 'coordinates/')
         try:
             self._S3_READ_CLIENT.head_object(
                 Bucket=self.bucket, Key=self.parent_key + f"/{self.folder_path}")
@@ -269,13 +294,22 @@ class Processor:
         self.cleanup()
 
 
-if __name__ == '__main__':
+def check_inputs(videos, cameras, dates):
+    """Fails the job with a clear message instead of an IndexError partway through"""
+    if not videos:
+        raise ValueError("ALL_VIDEO_PATH is empty: no video to process")
+    if not (len(videos) == len(cameras) == len(dates)):
+        raise ValueError(f"Inputs don't match: {len(videos)} videos (ALL_VIDEO_PATH), {len(cameras)} camera files "
+                         f"(ALL_CAMERA_PATH), {len(dates)} dates (ALL_DATES)")
 
+
+def run():
     all_videos_urls = ast.literal_eval(
         os.environ.get('ALL_VIDEO_PATH', str([])))
     all_camera_urls = ast.literal_eval(
         os.environ.get('ALL_CAMERA_PATH', str([])))
     all_dates = ast.literal_eval(os.environ.get('ALL_DATES', str([])))
+    check_inputs(all_videos_urls, all_camera_urls, all_dates)
     project_id = os.environ.get('PROJECT_ID', '')
     msg_id = os.environ.get('MSG_ID', '')
     notification_id = os.environ.get('NOTIFICATION_ID', '')
@@ -299,6 +333,17 @@ if __name__ == '__main__':
             all_dates[i], "%Y-%m-%dT%H:%M:%S.%fZ").strftime("%Y-%m-%d")
         environ['processing_count'] = str(i+1)
 
-        processor = Processor(video_path, camera_path,
-                              video_version_id, camera_version_id)
-        processor.process()
+        try:
+            processor = Processor(video_path, camera_path,
+                                  video_version_id, camera_version_id)
+            processor.process()
+        except Exception as error:
+            # Earlier videos are already reported "passed": say which one failed
+            raise RuntimeError(f"Video {i+1} of {total_count} ({video_path}) failed after {i} processed: "
+                               f"{error}") from error
+
+
+if __name__ == '__main__':
+    # Logs job_started and job_finished, reports a crash to the API, and exits with code 1 when the job failed.
+    # Before, a crash left the job and its notification "processing".
+    run_job("t60", run)

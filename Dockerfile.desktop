@@ -265,6 +265,8 @@ RUN apt-get update && \
 
 # Set display environment variable
 ENV DISPLAY=:99
+# Print each line as it is written: a killed task loses whatever is still buffered
+ENV PYTHONUNBUFFERED=1
 
 # Start Xvfb and run your application
 CMD Xvfb :99 -screen 0 1024x768x24 && \
