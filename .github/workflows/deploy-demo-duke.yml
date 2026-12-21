@@ -1,6 +1,7 @@
 # Builds cpms-stella-vslam-demo on every push to `demo-duke` and pushes :<short sha> and :latest.
-# demo-stella-vslam-task and duke-stella-vslam run :latest, so the next T60 job after this build uses it.
-name: Build cpms-stella-vslam-demo
+# Demo and duke's task definitions are pinned to an image digest, so a build is used only after new task definition
+# revisions with this run's digest (in the summary) are registered and demo/duke_STELLA_VSLAM_TASK point at them.
+name: Build cpms-stella-vslam-demo (demo, duke)
 
 on:
   push:
@@ -44,7 +45,7 @@ jobs:
         id: meta
         run: echo "short=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push :<short sha>
+      - name: Build and push
         id: build
         uses: docker/build-push-action@v6
         with:
@@ -55,37 +56,11 @@ jobs:
           pull: true
           provenance: false
           sbom: false
-          tags: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ steps.meta.outputs.short }}
+          tags: |
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ steps.meta.outputs.short }}
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
           cache-from: type=registry,ref=${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:buildcache
           cache-to: type=registry,ref=${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
-      - name: Check the image has the broker TLS change
-        env:
-          IMAGE: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}@${{ steps.build.outputs.digest }}
-        run: |
-          found=$(docker run --rm --platform linux/amd64 --entrypoint sh "$IMAGE" -c \
-            "find / -xdev -name 'basicClient.py' -not -path '/proc/*' -not -path '*/node_modules/*' -not -path '/usr/lib/*' \
-               2>/dev/null | xargs -r grep -l AMQP_CA_CERT 2>/dev/null" || true)
-          if [ -z "$found" ]; then
-            echo "::error::no basicClient.py mentioning AMQP_CA_CERT in $IMAGE"
-            exit 1
-          fi
-          echo "found: $found"
-
-      # Moved only after the check above, so :latest never points at an image without the broker TLS change
-      - name: Tag :latest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          manifest=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids imageDigest="$DIGEST" \
-            --query 'images[0].imageManifest' --output text)
-          mtype=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids imageDigest="$DIGEST" \
-            --query 'images[0].imageManifestMediaType' --output text)
-          current=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag=latest \
-            --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)
-          if [ "$current" != "$DIGEST" ]; then
-            aws ecr put-image --repository-name "$ECR_REPOSITORY" --image-tag latest \
-              --image-manifest "$manifest" --image-manifest-media-type "$mtype" > /dev/null
-          fi
 
       - name: Summary
         env:
