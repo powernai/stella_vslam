@@ -1,9 +1,6 @@
-# Builds cpms-stella-vslam-demo for the demo and duke RabbitMQ cutover (powernai/cpms#1483).
-# Runs on every push to `demo-duke`. Pushes cpms-stella-vslam-demo:<short sha> and cpms-stella-vslam-demo:rmq-2026-11, never :latest:
-# demo and duke's task definitions are pinned by digest, and the cutover picks this image up deliberately.
-# rmq-2026-11 is set once; if it already points at a different image the job fails instead of moving it
-# (the :<short sha> image is still pushed).
-name: Build cpms-stella-vslam-demo (rmq cutover)
+# Builds cpms-stella-vslam-demo on every push to `demo-duke` and pushes :<short sha> and :latest.
+# demo-stella-vslam-task and duke-stella-vslam run :latest, so the next T60 job after this build uses it.
+name: Build cpms-stella-vslam-demo
 
 on:
   push:
@@ -20,7 +17,6 @@ env:
   AWS_REGION: us-east-2
   ECR_REGISTRY: 237438432579.dkr.ecr.us-east-2.amazonaws.com
   ECR_REPOSITORY: cpms-stella-vslam-demo
-  CUTOVER_TAG: rmq-2026-11
 
 jobs:
   build:
@@ -75,22 +71,19 @@ jobs:
           fi
           echo "found: $found"
 
-      - name: Tag ${{ env.CUTOVER_TAG }} (only if unset or already this image)
+      # Moved only after the check above, so :latest never points at an image without the broker TLS change
+      - name: Tag :latest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          existing=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$CUTOVER_TAG" \
+          manifest=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids imageDigest="$DIGEST" \
+            --query 'images[0].imageManifest' --output text)
+          mtype=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids imageDigest="$DIGEST" \
+            --query 'images[0].imageManifestMediaType' --output text)
+          current=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag=latest \
             --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)
-          if [ -n "$existing" ] && [ "$existing" != "None" ] && [ "$existing" != "$DIGEST" ]; then
-            echo "::error::$ECR_REPOSITORY:$CUTOVER_TAG already points at $existing; not moving it. This build is :${GITHUB_SHA::8} ($DIGEST). Move the tag by hand only if the cutover should use this build."
-            exit 1
-          fi
-          if [ "$existing" != "$DIGEST" ]; then
-            manifest=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids imageDigest="$DIGEST" \
-              --query 'images[0].imageManifest' --output text)
-            mtype=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids imageDigest="$DIGEST" \
-              --query 'images[0].imageManifestMediaType' --output text)
-            aws ecr put-image --repository-name "$ECR_REPOSITORY" --image-tag "$CUTOVER_TAG" \
+          if [ "$current" != "$DIGEST" ]; then
+            aws ecr put-image --repository-name "$ECR_REPOSITORY" --image-tag latest \
               --image-manifest "$manifest" --image-manifest-media-type "$mtype" > /dev/null
           fi
 
@@ -101,6 +94,6 @@ jobs:
           {
             echo "### $ECR_REPOSITORY"
             echo "- commit: \`$GITHUB_SHA\`"
-            echo "- tags: \`:${GITHUB_SHA::8}\`, \`:$CUTOVER_TAG\`"
+            echo "- tags: \`:${GITHUB_SHA::8}\`, \`:latest\`"
             echo "- digest: \`$DIGEST\`"
           } >> "$GITHUB_STEP_SUMMARY"
