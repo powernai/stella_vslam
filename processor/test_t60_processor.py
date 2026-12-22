@@ -75,6 +75,34 @@ class FakeS3Client:
 VIDEO_URL = 'https://s3.amazonaws.com/bucket/project/streetview/video_v{}.mp4'
 
 
+class CheckInputsTest(unittest.TestCase):
+    """A job's lists must line up, or it fails with a clear message instead of an IndexError partway through"""
+
+    def test_matching_inputs_pass(self):
+        t60_processor.check_inputs([{"url": "v"}], [{"url": "c"}], ["2026-12-18T00:00:00.000Z"])
+
+    def test_fewer_cameras_than_videos_are_named(self):
+        with self.assertRaisesRegex(ValueError, "2 videos .* 1 camera files .* 2 dates"):
+            t60_processor.check_inputs([{}, {}], [{}], ["d1", "d2"])
+
+    def test_no_video_fails(self):
+        with self.assertRaisesRegex(ValueError, "no video to process"):
+            t60_processor.check_inputs([], [], [])
+
+
+class VideoFailureTest(unittest.TestCase):
+    def test_the_failing_video_and_progress_are_named(self):
+        env = {"ALL_VIDEO_PATH": str([{"url": "s3://v1.mp4"}, {"url": "s3://v2.mp4"}]),
+               "ALL_CAMERA_PATH": str([{"url": "s3://c1.json"}, {"url": "s3://c2.json"}]),
+               "ALL_DATES": str(["2026-12-18T00:00:00.000Z"] * 2)}
+        runs = mock.Mock(side_effect=[None, OSError("run_video_slam exited with code 1")])
+        with mock.patch.dict(os.environ, env), mock.patch.object(t60_processor, "Processor") as processor:
+            processor.return_value.process = runs
+            with self.assertRaisesRegex(RuntimeError, r"Video 2 of 2 \(s3://v2.mp4\) failed after 1 processed: "
+                                                      "run_video_slam exited with code 1"):
+                t60_processor.run()
+
+
 class OutputFolderTest(unittest.TestCase):
 
     def test_folder_is_date_and_video_version(self):
